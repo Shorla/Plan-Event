@@ -37,6 +37,12 @@ button{cursor:pointer}
 
 <div id="event" hidden>
   <button class="wide" id="share">Share this event</button>
+  <div id="sharebox" hidden>
+    <p>Everyone who opens this link sees and changes the same plan.</p>
+    <input class="wide" id="link" readonly aria-label="Event link">
+    <button class="wide" type="button" id="copy">Copy link</button>
+    <p><a id="whatsapp" target="_blank" rel="noopener">Send on WhatsApp</a></p>
+  </div>
   <input class="wide" id="who" maxlength="30" placeholder="Your name" aria-label="Your name">
   <div id="plan"></div>
   <form class="row" id="addAct"><input placeholder="New activity" maxlength="60" aria-label="New activity"><button>Add activity</button></form>
@@ -46,7 +52,7 @@ button{cursor:pointer}
 <script>
 const $ = id => document.getElementById(id);
 const id = new URLSearchParams(location.search).get("e");
-let data, seen = "", sequence = 0;
+let data, seen = "", sequence = 0, applied = 0, busy = false;
 
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
 const button = (text, run, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = run; return b; };
@@ -64,7 +70,8 @@ async function sync(op) {
   try {
     const fresh = await call("/api/events/" + id, op);
     // A slow, older answer should never overwrite a newer one.
-    if (mine !== sequence) return;
+    if (mine < applied) return;
+    applied = mine;
     if (op) say("Saved");
     data = fresh;
     render();
@@ -134,16 +141,26 @@ if (id) {
   $("event").hidden = false;
   try { $("who").value = localStorage.getItem("who") || ""; } catch {}
   $("who").oninput = () => { try { localStorage.setItem("who", $("who").value); } catch {} };
-  $("share").onclick = async () => {
-    try {
-      if (navigator.share) await navigator.share({ title: data?.title, url: location.href });
-      else { await navigator.clipboard.writeText(location.href); say("Link copied. Paste it in your group chat."); }
-    } catch {}
+  // Show the link itself, so there is always something to copy, whatever the phone or browser.
+  $("share").onclick = () => {
+    $("sharebox").hidden = !$("sharebox").hidden;
+    $("link").value = location.href;
+    $("whatsapp").href = "https://wa.me/?text=" + encodeURIComponent("Join our plan: " + location.href);
+  };
+  $("copy").onclick = async () => {
+    $("link").select();
+    try { await navigator.clipboard.writeText(location.href); $("copy").textContent = "Copied"; }
+    catch { $("copy").textContent = "Press and hold the link to copy it"; }
   };
   addForm($("addAct"), { type: "addAct" });
   sync();
   // Check for other people's ticks every few seconds, only while the page is open.
-  setInterval(() => document.hidden || sync(), 5000);
+  setInterval(async () => {
+    if (document.hidden || busy) return;
+    busy = true;
+    await sync();
+    busy = false;
+  }, 5000);
 } else {
   $("create").hidden = false;
   $("create").onsubmit = async e => {

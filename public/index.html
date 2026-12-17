@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan together</title>
+<style>
+:root{--bg:#f6f4fb;--card:#fff;--ink:#231a36;--line:#ddd6ec;--purple:#6b3fa0;--blue:#2d6db5;--done:#e6f1ea;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#15101f;--card:#211a30;--ink:#f1edfa;--line:#3a3150;--purple:#b895e6;--blue:#83b5ee;--done:#1f3229;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:620px;margin:auto;padding:20px 16px 48px}
+h1{color:var(--purple);margin:0 0 8px}
+h2{color:var(--blue);border-bottom:3px solid var(--blue);font-size:1rem;margin:28px 0 8px}
+h3{margin:14px 0 0}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+button{cursor:pointer}
+.wide{display:block;width:100%;margin:8px 0}
+.row{display:flex;gap:8px;margin-top:8px;align-items:center}
+.row>:first-child{flex:1;min-width:0;text-align:left}
+.on{background:var(--done)}
+</style>
+</head>
+<body>
+<main>
+<h1 id="title">Plan together</h1>
+<p id="msg" role="status"></p>
+
+<form id="create" hidden>
+  <p>Make a plan, send one link, and people tick what they’ll bring.</p>
+  <label>Event name <input class="wide" name="title" required maxlength="60" placeholder="Guest week"></label>
+  <label>First day (optional) <input class="wide" name="start" type="date"></label>
+  <label>How many days? <input class="wide" name="days" type="number" min="1" max="31" value="7"></label>
+  <label><input type="checkbox" name="template"> Start with the guest week activities</label>
+  <button class="wide">Create my event</button>
+</form>
+
+<div id="event" hidden>
+  <button class="wide" id="share">Share this event</button>
+  <input class="wide" id="who" maxlength="30" placeholder="Your name" aria-label="Your name">
+  <div id="plan"></div>
+  <form class="row" id="addAct"><input placeholder="New activity" maxlength="60" aria-label="New activity"><button>Add activity</button></form>
+  <p><a href="/">Plan another event</a></p>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const id = new URLSearchParams(location.search).get("e");
+let data, seen = "", sequence = 0;
+
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const button = (text, run, cls) => { const b = el("button", text, cls); b.type = "button"; b.onclick = run; return b; };
+const say = text => $("msg").textContent = text;
+
+async function call(url, body) {
+  const res = await fetch(url, body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const out = await res.json().catch(() => ({ error: "Something went wrong. Try again." }));
+  if (!res.ok) throw new Error(out.error);
+  return out;
+}
+
+async function sync(op) {
+  const mine = ++sequence;
+  try {
+    const fresh = await call("/api/events/" + id, op);
+    // A slow, older answer should never overwrite a newer one.
+    if (mine !== sequence) return;
+    if (op) say("Saved");
+    data = fresh;
+    render();
+  } catch (e) { say(e.message); }
+}
+
+function dayName(i) {
+  if (!data.start) return "Day " + (i + 1);
+  const d = new Date(data.start + "T12:00:00");
+  d.setDate(d.getDate() + i);
+  return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short" });
+}
+
+function addForm(form, op) {
+  form.onsubmit = e => {
+    e.preventDefault();
+    const box = form.querySelector("input"), name = box.value.trim();
+    if (!name) return;
+    box.value = ""; box.blur();
+    sync({ ...op, name });
+  };
+}
+
+function render(force) {
+  const next = JSON.stringify(data);
+  // Don't redraw under someone's fingers while they're typing or choosing.
+  if (!force && (next === seen || $("plan").contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName))) return;
+  seen = next;
+  $("title").textContent = document.title = data.title;
+  $("plan").replaceChildren();
+  for (let d = 0; d < data.days; d++) {
+    $("plan").append(el("h2", dayName(d)));
+    const acts = data.acts.filter(a => a.day === d);
+    if (!acts.length) $("plan").append(el("p", "Nothing planned yet."));
+    for (const act of acts) {
+      const move = el("select");
+      move.setAttribute("aria-label", "Move " + act.name);
+      for (let i = 0; i < data.days; i++) move.add(new Option(dayName(i), i, false, i === d));
+      move.onchange = () => { move.blur(); sync({ type: "move", act: act.id, day: +move.value }); };
+      const head = el("div", "", "row");
+      head.append(move, button("Remove", () => confirm("Remove " + act.name + " for everyone?") && sync({ type: "removeAct", act: act.id })));
+      $("plan").append(el("h3", act.name), head);
+
+      for (const item of act.items) {
+        const op = { act: act.id, item: item.id };
+        const tick = button((item.by ? "✅ " : "⬜ ") + item.name + (item.by ? " (" + item.by + ")" : ""), () => {
+          const name = $("who").value.trim();
+          if (item.by) return confirm("Untick " + item.name + " for " + item.by + "?") && sync({ ...op, type: "unclaim" });
+          if (!name) { say("Type your name first, then tick."); return $("who").focus(); }
+          sync({ ...op, type: "claim", name });
+        }, item.by ? "on" : "");
+        const row = el("div", "", "row");
+        row.append(tick, button("✕", () => confirm("Remove " + item.name + " from the list?") && sync({ ...op, type: "removeItem" })));
+        row.lastChild.setAttribute("aria-label", "Remove " + item.name);
+        $("plan").append(row);
+      }
+      const form = el("form", "", "row"), box = el("input");
+      box.placeholder = "Something else we need"; box.maxLength = 60;
+      form.append(box, el("button", "Add item"));
+      addForm(form, { type: "addItem", act: act.id });
+      $("plan").append(form);
+    }
+  }
+}
+
+if (id) {
+  $("event").hidden = false;
+  try { $("who").value = localStorage.getItem("who") || ""; } catch {}
+  $("who").oninput = () => { try { localStorage.setItem("who", $("who").value); } catch {} };
+  $("share").onclick = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: data?.title, url: location.href });
+      else { await navigator.clipboard.writeText(location.href); say("Link copied. Paste it in your group chat."); }
+    } catch {}
+  };
+  addForm($("addAct"), { type: "addAct" });
+  sync();
+  // Check for other people's ticks every few seconds, only while the page is open.
+  setInterval(() => document.hidden || sync(), 5000);
+} else {
+  $("create").hidden = false;
+  $("create").onsubmit = async e => {
+    e.preventDefault();
+    const fields = Object.fromEntries(new FormData(e.target));
+    try { location.href = "/?e=" + (await call("/api/events", fields)).id; }
+    catch (err) { say(err.message); }
+  };
+}
+</script>
+</body>
+</html>
